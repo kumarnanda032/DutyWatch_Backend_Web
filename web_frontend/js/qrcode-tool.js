@@ -93,24 +93,20 @@ function generateQrCanvas(text, logoImg, opts = {}) {
   }
 
   if (logoImg) {
-    const logoSize = moduleCount * cellSize * logoRatio;
-    const cx = size / 2;
-    const cy = size / 2;
-    // Clear white circle just a little bigger than the logo's own outer ring,
-    // so the modules are cut away in a clean round shape right around it.
-    const backdropR = logoSize / 2 + cellSize * 0.5;
+    // Keep the logo's own proportions (it is wider than it is tall).
+    const logoW = moduleCount * cellSize * logoRatio;
+    const logoH = logoW * logoImg.naturalHeight / logoImg.naturalWidth;
+    const x = (size - logoW) / 2;
+    const y = (size - logoH) / 2;
+    const pad = cellSize * 0.5;
 
-    ctx.beginPath();
-    ctx.arc(cx, cy, backdropR, 0, Math.PI * 2);
+    // White box just around the logo, so the modules don't touch it.
     ctx.fillStyle = '#ffffff';
-    ctx.fill();
+    ctx.fillRect(x - pad, y - pad, logoW + pad * 2, logoH + pad * 2);
 
-    // High-quality downscaling for the logo specifically (the 1000+ px
-    // source logo image is being shrunk into a small circle - without
-    // this the browser can default to a cheap/blurry resize).
     ctx.imageSmoothingEnabled = true;
     ctx.imageSmoothingQuality = 'high';
-    ctx.drawImage(logoImg, cx - logoSize / 2, cy - logoSize / 2, logoSize, logoSize);
+    ctx.drawImage(logoImg, x, y, logoW, logoH);
   }
 
   return canvas;
@@ -140,11 +136,12 @@ async function exportQrCodeToPdf({ dataUrl, caption, subCaption, filename, title
   const BLUE = [11, 79, 156];
   const NAVY = [15, 27, 46];
   const marginX = 40;
-  const logoW = 215;
-  const logoH = logoW * 117 / 900;
   try {
     const logo = await loadImageAsync(logoUrl);
-    doc.addImage(logo, 'PNG', marginX, 30, logoW, logoH);
+    // Fit the header logo to a 44pt height without stretching it.
+    const logoH = 44;
+    const logoW = logoH * logo.naturalWidth / logo.naturalHeight;
+    doc.addImage(logo, 'PNG', marginX, 24, logoW, logoH);
   } catch (err) {
     // logo missing - fall back to coloured text so the header never breaks
     doc.setFont('helvetica', 'bold');
