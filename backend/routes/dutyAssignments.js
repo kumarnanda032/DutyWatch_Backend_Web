@@ -82,45 +82,8 @@ function dutyStatus(dutyDate) {
 }
 
 
-// A duty place can only be covered by ONE guard per duty date AND duty type. When a
-// place is (re)assigned to a guard, it is first removed from every OTHER
-// guard's assignment on that same date. If that leaves the other guard with no
-// places at all, their (now empty) assignment is deleted. Completed duties
-// (earlier dates) are never touched because only the chosen date is searched.
-// Returns [{ guardEmpId, guardName, places: [removed names], assignmentDeleted }]
-async function releasePlacesFromOtherGuards({ places, dutyDate, dutyType, keepGuardEmpId, excludeId }) {
-  const bounds = dayBoundsUTC(dutyDate);
-  if (!bounds || !places.length) return [];
-
-  const wanted = new Set(places.map((p) => p.toLowerCase()));
-  const filter = {
-    dutyDate: { $gte: bounds.start, $lt: bounds.end },
-    dutyType: dutyTypeFilter(dutyType), // a Day duty never takes places from a Night duty (or vice versa)
-    guardEmpId: { $ne: keepGuardEmpId },
-    dutyPlaces: { $in: places.map((p) => new RegExp(`^${escapeRegex(p)}$`, 'i')) },
-  };
-  if (excludeId) filter._id = { $ne: excludeId };
-
-  const others = await DutyAssignment.find(filter);
-  const moved = [];
-  for (const other of others) {
-    const removed = other.dutyPlaces.filter((n) => wanted.has(String(n).toLowerCase()));
-    const remaining = other.dutyPlaces.filter((n) => !wanted.has(String(n).toLowerCase()));
-    if (remaining.length === 0) {
-      await other.deleteOne();
-    } else {
-      other.dutyPlaces = remaining;
-      await other.save();
-    }
-    moved.push({
-      guardEmpId: other.guardEmpId,
-      guardName: other.guardName,
-      places: removed,
-      assignmentDeleted: remaining.length === 0,
-    });
-  }
-  return moved;
-}
+// A duty place may be shared: any number of guards can be assigned to it on the
+// same date and duty type. Assigning it never changes another guard's duty.
 
 // GET /api/duty-assignments?search=&date=&page=1&limit=10
 //   search - optional, matches guard name, employee ID, or any duty place name
@@ -286,15 +249,6 @@ router.post('/bulk', requireRole('admin'), async (req, res) => {
           continue;
         }
 
-        // Take these places away from any other guard who already has them
-        // on this date, then assign them to this guard.
-        const movedFrom = await releasePlacesFromOtherGuards({
-          places: dutyPlaces,
-          dutyDate: req.body.dutyDate,
-          dutyType,
-          keepGuardEmpId: guardEmpId,
-        });
-
         await DutyAssignment.create({
           guardEmpId,
           guardName,
@@ -305,7 +259,7 @@ router.post('/bulk', requireRole('admin'), async (req, res) => {
         });
         seenGuards.add(guardEmpId);
         insertedCount += 1;
-        results.push({ index: i, guardName, status: 'inserted', ...(movedFrom.length ? { movedFrom } : {}) });
+        results.push({ index: i, guardName, status: 'inserted' });
       } catch (rowErr) {
         if (rowErr.code === 11000) {
           results.push({ index: i, guardName, status: 'skipped', reason: `${guardName} already has a duty assigned for ${dateRange}.` });
@@ -368,16 +322,6 @@ router.put('/:id', requireRole('admin'), async (req, res) => {
       return res.status(409).json({ error: `${guardName} already has a ${dutyType} for ${dateRange}.` });
     }
 
-    // Remove these places from any OTHER guard on the chosen date first, so a
-    // place is never assigned to two guards at once.
-    const reassigned = await releasePlacesFromOtherGuards({
-      places: dutyPlaces,
-      dutyDate: req.body.dutyDate,
-      dutyType,
-      keepGuardEmpId: guardEmpId,
-      excludeId: doc._id,
-    });
-
     doc.guardEmpId = guardEmpId;
     doc.guardName = guardName;
     doc.dutyPlaces = dutyPlaces;
@@ -386,7 +330,8 @@ router.put('/:id', requireRole('admin'), async (req, res) => {
     doc.dateRange = dateRange;
 
     await doc.save();
-    res.json({ ...doc.toObject(), reassigned });
+    // `reassigned` stays (always empty) so older clients keep working.
+    res.json({ ...doc.toObject(), reassigned: [] });
   } catch (err) {
     console.error(err);
     if (err.code === 11000) {

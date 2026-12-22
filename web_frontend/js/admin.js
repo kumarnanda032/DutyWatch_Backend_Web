@@ -2673,19 +2673,24 @@ function attachHandlers(section) {
     }
 
     // Combines what's already saved for this date with what's being built
-    // right now, so a guard/place can't be dragged in twice for the same day.
+    // right now. A guard can't be added twice for the same day; a duty place can be
+    // shared by several guards, so its usage is only shown as information.
     function usedGuardEmpIds() {
       return new Set([
         ...pendingDuties.map(d => d.guardEmpId),
         ...existingDutiesForDate.map(d => d.guardEmpId),
       ]);
     }
-    function usedPlaceKeys() {
-      const keys = new Set();
-      pendingDuties.forEach(d => d.dutyPlaces.forEach(p => keys.add(String(p).toLowerCase())));
-      existingDutiesForDate.forEach(d => (d.dutyPlaces || []).forEach(p => keys.add(String(p).toLowerCase())));
-      return keys;
+    // duty place (lower case) -> how many guards have it for this date and type
+    function placeGuardCounts() {
+      const counts = new Map();
+      [...pendingDuties, ...existingDutiesForDate].forEach(d => (d.dutyPlaces || []).forEach(p => {
+        const key = String(p).toLowerCase();
+        counts.set(key, (counts.get(key) || 0) + 1);
+      }));
+      return counts;
     }
+    const cardHasPlace = (duty, name) => duty.dutyPlaces.some(p => p.toLowerCase() === name.toLowerCase());
 
     function renderPlacesList() {
       const box = document.getElementById('assignPlacesList');
@@ -2693,18 +2698,18 @@ function attachHandlers(section) {
         box.innerHTML = '<p style="color:var(--ink-500); font-size:13px;">No duty places yet - add one from Duty Places.</p>';
         return;
       }
-      const used = usedPlaceKeys();
+      const counts = placeGuardCounts();
       const filtered = placesData.filter(p => p.place.toLowerCase().includes(placesFilter.toLowerCase()));
       if (!filtered.length) {
         box.innerHTML = '<p style="color:var(--ink-500); font-size:13px;">No duty places match that search.</p>';
         return;
       }
       box.innerHTML = filtered.map((p, i) => {
-        const isUsed = used.has(p.place.toLowerCase());
+        const n = counts.get(p.place.toLowerCase()) || 0;
         return `
-          <div class="assign-item${isUsed ? ' used' : ''}" draggable="${isUsed ? 'false' : 'true'}" data-place-id="${p._id}">
+          <div class="assign-item" draggable="true" data-place-id="${p._id}">
             <span class="idx">${i + 1}.</span> <span class="preserve-space">${escapeHtml(p.place)}</span>
-            ${isUsed ? '<span style="margin-left:auto; font-size:10.5px; color:var(--ink-500);">assigned</span>' : ''}
+            ${n ? `<span style="margin-left:auto; font-size:10.5px; color:var(--ink-500);">${n} guard${n === 1 ? '' : 's'}</span>` : ''}
           </div>`;
       }).join('');
     }
@@ -2791,7 +2796,7 @@ function attachHandlers(section) {
 
     // When a duty date is picked, look up what's already scheduled for that
     // day so it shows up locked in the Duty Assignments column, and so its
-    // places/guards can't be dragged in again.
+    // guards can't be dragged in again (its places still can).
     async function loadExistingDutiesForDate(dateStr) {
       if (!dateStr) {
         rawExistingForDate = [];
@@ -2876,8 +2881,8 @@ function attachHandlers(section) {
       const place = placesData.find(p => p._id === placeId);
       const target = pendingDuties.find(d => d.clientId === clientId);
       if (!place || !target) return;
-      if (usedPlaceKeys().has(place.place.toLowerCase())) {
-        showNotice(`"${place.place}" is already assigned for this date.`, { type: 'info', title: 'Action needed', accent: dutyAccent() });
+      if (cardHasPlace(target, place.place)) {
+        showNotice(`"${place.place}" is already on ${target.guardName}'s card.`, { type: 'info', title: 'Action needed', accent: dutyAccent() });
         return;
       }
       target.dutyPlaces.push(place.place);
@@ -2891,7 +2896,7 @@ function attachHandlers(section) {
 
     placesList.addEventListener('dragstart', (e) => {
       const item = e.target.closest('.assign-item[data-place-id]');
-      if (!item || item.classList.contains('used')) { e.preventDefault(); return; }
+      if (!item) { e.preventDefault(); return; }
       e.dataTransfer.setData('text/plain', JSON.stringify({ type: 'place', id: item.dataset.placeId }));
       e.dataTransfer.effectAllowed = 'copy';
     });
@@ -2903,7 +2908,7 @@ function attachHandlers(section) {
       e.dataTransfer.effectAllowed = 'copy';
     });
 
-    // One click: add every still-available duty place (matching the current
+    // One click: add every duty place not yet on the card (matching the current
     // search, if any) to the guard's card. Uses the most recent card, or the
     // only card when there is just one.
     document.getElementById('assignAllPlacesBtn').addEventListener('click', () => {
@@ -2912,13 +2917,12 @@ function attachHandlers(section) {
         return;
       }
       const target = pendingDuties[pendingDuties.length - 1];
-      const used = usedPlaceKeys();
       const available = placesData.filter(p =>
         p.place.toLowerCase().includes(placesFilter.toLowerCase()) &&
-        !used.has(p.place.toLowerCase())
+        !cardHasPlace(target, p.place)
       );
       if (!available.length) {
-        showNotice('No unassigned duty places are left to add for this date.', { type: 'info', title: 'Action needed', accent: dutyAccent() });
+        showNotice('All matching duty places are already on this card.', { type: 'info', title: 'Action needed', accent: dutyAccent() });
         return;
       }
       available.forEach(p => target.dutyPlaces.push(p.place));
