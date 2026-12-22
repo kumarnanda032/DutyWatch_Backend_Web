@@ -598,6 +598,99 @@ function attachAccountHandlers() {
   });
 }
 
+// ---------------------------------------------------------------------
+// PDF for both guard downloads (Home "My Duties" and Logs/Data).
+// Each duty gets one full-width heading row, followed by one numbered row per
+// duty place. No merged or hand-drawn cells, so rows flow from page to page
+// without blank gaps.
+// ---------------------------------------------------------------------
+async function saveGuardDutyPdf(duties, { title, filename, meta = [] }) {
+  if (typeof jspdf === 'undefined' || !jspdf.jsPDF) {
+    alert('The PDF export library did not load. Check your internet connection and try again.');
+    return;
+  }
+  if (!duties.length) {
+    alert('Nothing to export.');
+    return;
+  }
+
+  try {
+    const when = (iso) => {
+      const d = new Date(iso);
+      return isNaN(d.getTime()) ? '-' : d.toLocaleString('en-IN', {
+        day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit',
+      });
+    };
+    const coords = (sc) => (sc.latitude == null || sc.longitude == null
+      ? '-' : `${Number(sc.latitude).toFixed(5)}, ${Number(sc.longitude).toFixed(5)}`);
+    const STATUS_LABEL = { today: 'Today', upcoming: 'Upcoming', completed: 'Completed' };
+
+    const body = [];
+    let total = 0;
+    let scanned = 0;
+    duties.forEach((duty, i) => {
+      const places = duty.dutyPlaces || [];
+      const done = places.filter((p) => p.scanned).length;
+      total += places.length;
+      scanned += done;
+
+      const heading = [
+        `Duty ${i + 1}`,
+        String(duty.dateRange || '').replace('_', ' to '),
+        duty.dutyType || 'Night Duty',
+        STATUS_LABEL[duty.status],
+        `${done} of ${places.length} scanned`,
+      ].filter(Boolean).join('   |   ');
+      body.push([{ content: heading, colSpan: 5, styles: { fontStyle: 'bold', fillColor: [232, 237, 245] } }]);
+
+      places.forEach((p, n) => {
+        const scans = Array.isArray(p.scanDetails)
+          ? p.scanDetails.map((d) => ({ at: d.scannedAt, latitude: d.latitude, longitude: d.longitude }))
+          : (p.scans || []).map((at) => ({ at }));
+        const lines = (pick) => (p.scanned && scans.length ? scans.map(pick).join('\n') : '-');
+        body.push([
+          String(n + 1),
+          p.name,
+          p.scanned ? 'Scanned' : 'Not scanned',
+          lines((sc) => when(sc.at)),
+          lines(coords),
+        ]);
+      });
+    });
+
+    const doc = new jspdf.jsPDF({ orientation: 'portrait', format: 'a4' });
+    const startY = await drawAusReportHeader(doc, {
+      title,
+      subtitle: ['Duty', 'Watch'],
+      meta: [
+        ['Guard', `${user.first_name} (${user.roll_no})`],
+        ['Generated On', when(new Date().toISOString())],
+        ...meta,
+        ['Total Duties', duties.length],
+        ['Total Duty Places', total],
+        ['Scanned', scanned],
+        ['Not Scanned', total - scanned],
+      ],
+    });
+    doc.autoTable({
+      startY,
+      theme: 'grid',
+      head: [['#', 'Duty Place', 'Status', 'Scanned At (Timeline)', 'Geo-Coordinates']],
+      body,
+      rowPageBreak: 'avoid',
+      margin: { top: 14, bottom: 14 },
+      styles: { fontSize: 8, lineWidth: 0.1, lineColor: [38, 56, 90] },
+      headStyles: { fillColor: [18, 33, 58] },
+      columnStyles: { 0: { cellWidth: 10 }, 2: { cellWidth: 22 }, 3: { cellWidth: 33 }, 4: { cellWidth: 31 } },
+    });
+    addPageNumbers(doc);
+    doc.save(filename);
+  } catch (err) {
+    console.error(err);
+    alert(`Could not create the PDF: ${err.message}`);
+  }
+}
+
 function attachHandlers(section) {
   if (section === 'contact') {
     loadContactUs();
@@ -635,139 +728,10 @@ function attachHandlers(section) {
       prevBtn.addEventListener('click', () => { dutyPage -= 1; paint('home'); });
       nextBtn.addEventListener('click', () => { dutyPage += 1; paint('home'); });
 
-pdfBtn.addEventListener('click', async () => {
-        if (typeof jspdf === 'undefined' || !jspdf.jsPDF) {
-          alert('The PDF export library did not load. Check your internet connection and try again.');
-          return;
-        }
-        const all = combinedDuties();
-        const STATUS_LABEL = { today: 'Today', upcoming: 'Upcoming', completed: 'Completed' };
-
-        // One row per duty, Duty Places wrapped inline like a flowing sentence
-        // (comma-separated, several per line) - same shape as plain wrapped
-        // text, just with a tick/cross icon drawn before each name instead of
-        // printed [Y]/[N]. jsPDF's built-in font has no tick/cross/arrow
-        // glyphs and silently corrupts them if printed as text, so the icons
-        // are vector lines, not characters, which is why this needs manual
-        // layout instead of a plain autoTable text cell.
-        const LINE_HEIGHT = 4.6; // mm per wrapped line
-        const CELL_TOP_PAD = 2.4; // mm, matches autoTable's own cell padding
-        const CELL_SIDE_PAD = 2; // mm
-        const ICON_GAP = 3.4; // mm reserved for icon + gap before the name
-
-        const doc = new jspdf.jsPDF({ orientation: 'landscape', format: 'a4' });
-
-        // Duty type / status that are the same on every duty are printed once in the
-        // header instead of on every row; if they differ the column stays in the table.
-        const rangeOf = (d) => prettyRange(d.dateRange).replace(' \u2192 ', ' to ');
-        const typeOf = (d) => d.dutyType || 'Night Duty';
-        const statusOf = (d) => STATUS_LABEL[d.status] || d.status;
-        const allSame = (fn) => all.every(d => fn(d) === fn(all[0]));
-        const showType = !allSame(typeOf);
-        const showStatus = !allSame(statusOf);
-
-        // Columns and their widths (mm); the Duty Places column takes the leftover width
-        // of the 269 mm A4-landscape printable area.
-        const head = ['#', 'Duty Date Range'];
-        const fixedWidths = [10, 42];
-        if (showType) { head.push('Duty Type'); fixedWidths.push(28); }
-        if (showStatus) { head.push('Status'); fixedWidths.push(26); }
-        head.push('Duty Places (tick = scanned)');
-        const ICON_COLUMN = head.length - 1;
-        const subColWidth = 269 - fixedWidths.reduce((n, w) => n + w, 0);
-        const columnStyles = {};
-        fixedWidths.forEach((w, i) => { columnStyles[i] = { cellWidth: w }; });
-        columnStyles[ICON_COLUMN] = { cellWidth: subColWidth };
-
-        // ---- Aditya University header ----
-        const allSubs = all.flatMap(d => d.dutyPlaces || []);
-        const scannedCount = allSubs.filter(sp => sp.scanned).length;
-        const startY = await drawAusReportHeader(doc, {
-          title: 'My Duties Report',
-          subtitle: ['Duty', 'Watch'],
-          meta: [
-            ['Guard', `${user.first_name} (${user.roll_no})`],
-            ['Generated On', new Date().toLocaleString('en-IN', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' })],
-            ['Total Duties', all.length],
-            ['Total Duty Places', allSubs.length],
-            ['Scanned', scannedCount],
-            ['Not Scanned', allSubs.length - scannedCount],
-            ['Duty Type', showType ? 'Day & Night' : typeOf(all[0])],
-            ['Status', showStatus ? 'Mixed' : statusOf(all[0])],
-          ],
-        });
-        doc.setFont('helvetica', 'normal');
-        doc.setFontSize(8);
-
-        // Greedily wraps this duty's duty places into lines that fit
-        // maxWidth, keeping each "name, " as one unbreakable unit (so a line
-        // never breaks in the middle of a name) - the same function is used
-        // to measure how tall a row needs to be and, later, to actually draw
-        // it, so the two always agree.
-        function wrapDutyPlaces(subs, maxWidth) {
-          const lines = [[]];
-          let x = 0;
-          subs.forEach((sp, i) => {
-            const unit = sp.name + (i === subs.length - 1 ? '' : ', ');
-            const chunkWidth = ICON_GAP + doc.getTextWidth(unit);
-            if (x > 0 && x + chunkWidth > maxWidth) {
-              lines.push([]);
-              x = 0;
-            }
-            lines[lines.length - 1].push({ sp, unit });
-            x += chunkWidth;
-          });
-          return lines;
-        }
-
-        const wrapWidth = subColWidth - CELL_SIDE_PAD * 2;
-        const layouts = all.map((d) => wrapDutyPlaces(d.dutyPlaces || [], wrapWidth));
-
-        const body = all.map((d, i) => {
-          const row = [String(i + 1), rangeOf(d)];
-          if (showType) row.push(typeOf(d));
-          if (showStatus) row.push(statusOf(d));
-          row.push({ content: '', styles: { minCellHeight: layouts[i].length * LINE_HEIGHT + CELL_TOP_PAD } });
-          return row;
-        });
-
-        doc.autoTable({
-          startY,
-          theme: 'grid',
-          head: [head],
-          body,
-          styles: { fontSize: 8, lineWidth: 0.1, lineColor: [38, 56, 90] },
-          headStyles: { fillColor: [18, 33, 58] },
-          columnStyles,
-          didDrawCell: (data) => {
-            if (data.section !== 'body' || data.column.index !== ICON_COLUMN) return;
-            doc.setFontSize(8);
-            const { x, y } = data.cell;
-            const startX = x + CELL_SIDE_PAD;
-
-            layouts[data.row.index].forEach((line, li) => {
-              let cx = startX;
-              const cy = y + CELL_TOP_PAD + li * LINE_HEIGHT + 2;
-              line.forEach(({ sp, unit }) => {
-                doc.setLineWidth(0.55);
-                if (sp.scanned) {
-                  doc.setDrawColor(46, 160, 90); // green tick
-                  doc.line(cx - 0.2, cy - 0.2, cx + 1, cy + 1);
-                  doc.line(cx + 1, cy + 1, cx + 2.6, cy - 1.5);
-                } else {
-                  doc.setDrawColor(210, 60, 60); // red cross
-                  doc.line(cx, cy - 1.2, cx + 2.4, cy + 1.2);
-                  doc.line(cx, cy + 1.2, cx + 2.4, cy - 1.2);
-                }
-                doc.setTextColor(60, 60, 60);
-                doc.text(unit, cx + ICON_GAP, cy + 0.9);
-                cx += ICON_GAP + doc.getTextWidth(unit);
-              });
-            });
-          },
-        });
-        doc.save(`my_duties_${user.roll_no}.pdf`);
-      });
+      pdfBtn.addEventListener('click', () => saveGuardDutyPdf(combinedDuties(), {
+        title: 'My Duties Report',
+        filename: `my_duties_${user.roll_no}.pdf`,
+      }));
     }
   }
 
@@ -947,83 +911,12 @@ pdfBtn.addEventListener('click', async () => {
       if (v && !complete) return; // still typing the year
       dateTimer = setTimeout(loadLogs, 200);
     });
-    // ---------- Download PDF: mirrors the on-screen table (merged cells) ----------
-    pdfBtn.addEventListener('click', async () => {
-      if (!loaded.duties.length) {
-        alert('Nothing to export.');
-        return;
-      }
-      if (typeof jspdf === 'undefined' || !jspdf.jsPDF) {
-        alert('The PDF export library did not load. Check your internet connection and try again.');
-        return;
-      }
-
-      // Duty date range / duty type that are the same on every duty are printed once
-      // in the header instead of on every row; if they differ the column stays.
-      const rangeText = d => String(d.dateRange || '').replace('_', ' to ');
-      const typeText = d => d.dutyType || 'Night Duty';
-      const allSame = (fn) => loaded.duties.every(d => fn(d) === fn(loaded.duties[0]));
-      // With the "All" filter the duties span different dates/types, so those columns
-      // always stay in the table (they say which duty each row belongs to) and the
-      // header reads "All dates" / "All" instead of one duty's values.
-      const showRange = !loaded.byDate || !allSame(rangeText);
-      const showType = !loaded.byDate || !allSame(typeText);
-
-      const rows = groupLogRows(loaded.duties);
-      const body = rows.map(r => {
-        const row = [];
-        if (r.first) {
-          row.push({ content: String(r.groupIndex), rowSpan: r.span, styles: { valign: 'top' } });
-          // Plain "to" - the PDF's built-in font has no arrow glyph.
-          if (showRange) row.push({ content: rangeText(r.group), rowSpan: r.span, styles: { valign: 'top' } });
-          if (showType) row.push({ content: typeText(r.group), rowSpan: r.span, styles: { valign: 'top' } });
-        }
-        row.push(String(r.subIndex));
-        row.push(r.sub.name);
-        row.push(r.sub.scanned ? 'Scanned' : 'Not scanned');
-        const pdfLines = pick => (r.sub.scanned && r.sub.scans.length ? r.sub.scans.map(pick).join('\n') : '-');
-        row.push(pdfLines(sc => fmtDateTime(sc.at)));
-        row.push(pdfLines(sc => (sc.latitude === null || sc.longitude === null ? '-' : `${formatCoord(sc.latitude)}, ${formatCoord(sc.longitude)}`)));
-        return row;
-      });
-
-      const head = ['#'];
-      const widths = [10];
-      if (showRange) { head.push('Duty Date Range'); widths.push(34); }
-      if (showType) { head.push('Duty Type'); widths.push(26); }
-      head.push('Place #', 'Duty Place', 'Status', 'Scanned At (Timeline)', 'Geo-Coordinates');
-      widths.push(18, 'auto', 28, 44, 44);
-      const columnStyles = {};
-      widths.forEach((w, i) => { columnStyles[i] = { cellWidth: w }; });
-
-      const pdfSubs = loaded.duties.flatMap(d => d.dutyPlaces || []);
-      const scannedCount = pdfSubs.filter(sp => sp.scanned).length;
-      const doc = new jspdf.jsPDF({ orientation: 'landscape', format: 'a4' });
-      const startY = await drawAusReportHeader(doc, {
-        title: 'Logs/Data Report',
-        subtitle: ['Duty', 'Watch'],
-        meta: [
-          ['Guard', `${user.first_name} (${user.roll_no})`],
-          ['Duty Date', loaded.byDate ? prettyDateStr(loaded.date) : 'All dates'],
-          ['Duty Type', !showType ? typeText(loaded.duties[0]) : (loaded.byDate ? 'Day & Night' : 'All')],
-          ['Generated On', fmtDateTime(new Date().toISOString())],
-          ['Total Duties', loaded.duties.length],
-          ['Total Duty Places', pdfSubs.length],
-          ['Scanned', scannedCount],
-          ['Not Scanned', pdfSubs.length - scannedCount],
-        ],
-      });
-      doc.autoTable({
-        startY,
-        theme: 'grid',
-        head: [head],
-        body,
-        styles: { fontSize: 8, lineWidth: 0.1, lineColor: [38, 56, 90] },
-        headStyles: { fillColor: [18, 33, 58] },
-        columnStyles,
-      });
-      doc.save(`logs_${user.roll_no}_${loaded.byDate ? loaded.date : 'all'}.pdf`);
-    });
+    // ---------- Download PDF ----------
+    pdfBtn.addEventListener('click', () => saveGuardDutyPdf(loaded.duties, {
+      title: 'Logs/Data Report',
+      filename: `logs_${user.roll_no}_${loaded.byDate ? loaded.date : 'all'}.pdf`,
+      meta: [['Duty Date', loaded.byDate ? prettyDateStr(loaded.date) : 'All dates']],
+    }));
 
     loadLogs(); // default: today's date
   }

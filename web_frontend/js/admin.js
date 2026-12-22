@@ -1092,23 +1092,21 @@ function attachHandlers(section) {
         return;
       }
 
-      // Mirrors the on-screen table exactly: one grid line per cell, and the
-      // #/Guard columns merged (via autoTable's rowSpan) across
-      // every duty place of that guard.
+      // #/Guard look merged across a guard's duty places. autoTable's rowSpan is
+      // not used: it pushes a long guard block to the next page and leaves the
+      // previous one blank. Rows flow page by page and the merge is drawn by hand.
       const grouped = computeGroupedRecentScans(filtered);
       const body = [];
+      const groupOfRow = []; // per table row: which guard, and whether it is that guard's first row
+      let placeNo = 0; // duty place number, restarts at 1 for each guard
       for (let i = 0; i < grouped.length; i++) {
         const r = grouped[i];
-        const row = [];
+        placeNo = r.isNewGroup ? 1 : placeNo + 1;
+        groupOfRow.push({ id: r.groupIndex, first: r.isNewGroup });
+        // every row carries the labels; the repeats are blanked while drawing
+        const row = [String(r.groupIndex), `${r.guardName} (${r.guardEmpId})`];
 
-        if (r.isNewGroup) {
-          let span = 0;
-          while (grouped[i + span] && grouped[i + span].groupIndex === r.groupIndex) span++;
-          row.push({ content: String(r.groupIndex), rowSpan: span, styles: { valign: 'top' } });
-          row.push({ content: `${r.guardName} (${r.guardEmpId})`, rowSpan: span, styles: { valign: 'top' } });
-        }
-
-        row.push(r.dutyPlace);
+        row.push(`${placeNo}. ${r.dutyPlace}`);
         row.push(r.scanned ? 'Scanned' : 'Not scanned');
         const pdfLines = pick => (r.scanned && r.scanList.length ? r.scanList.map(pick).join('\n') : '—');
         row.push(pdfLines(sc => formatDateTime(sc.at)));
@@ -1116,7 +1114,7 @@ function attachHandlers(section) {
         body.push(row);
       }
 
-      const doc = new jspdf.jsPDF({ orientation: 'landscape' });
+      const doc = new jspdf.jsPDF({ orientation: 'portrait', format: 'a4' });
 
       // Summary numbers for the header (based on the same filtered rows as the table)
       const totalGuards = new Set(filtered.map(r => r.guardEmpId)).size;
@@ -1135,16 +1133,49 @@ function attachHandlers(section) {
           ['Not Scanned', filtered.length - scannedCount],
         ],
       });
+      let labelledPage = 0;
+      let labelledGroup = 0;
+      const startsBlock = new Set(); // rows that begin a guard, or continue one on a new page
       doc.autoTable({
         startY,
         theme: 'grid',
         head: [['#', 'Guard', 'Duty Place', 'Status', 'Scanned At (Timeline)', 'Geo-Coordinates']],
         body,
+        rowPageBreak: 'avoid', // never cut one row in half
+        margin: { top: 14, bottom: 14 },
         styles: { fontSize: 8, lineWidth: 0.1, lineColor: [38, 56, 90] },
+        tableLineWidth: 0.1, // closes the table at the bottom of every page
+        tableLineColor: [38, 56, 90],
+        didParseCell: (data) => {
+          if (data.section === 'body' && data.column.index < 2) data.cell.styles.lineWidth = 0;
+        },
+        willDrawCell: (data) => {
+          if (data.section !== 'body' || data.column.index !== 0) return;
+          const g = groupOfRow[data.row.index];
+          if (g.first || data.pageNumber !== labelledPage || g.id !== labelledGroup) {
+            startsBlock.add(data.row.index); // # and guard name show here
+          } else {
+            data.row.cells[0].text = [];
+            data.row.cells[1].text = [];
+          }
+          labelledPage = data.pageNumber;
+          labelledGroup = g.id;
+        },
+        didDrawCell: (data) => {
+          if (data.section !== 'body' || data.column.index > 1) return;
+          const { x, y, width, height } = data.cell;
+          doc.setDrawColor(38, 56, 90);
+          doc.setLineWidth(0.1);
+          doc.line(x, y, x, y + height);
+          doc.line(x + width, y, x + width, y + height);
+          if (startsBlock.has(data.row.index)) doc.line(x, y, x + width, y);
+        },
         headStyles: { fillColor: [18, 33, 58] },
         // keep the time and coordinates on one line each (no wrapping mid-value)
-        columnStyles: { 4: { cellWidth: 'wrap' }, 5: { cellWidth: 'wrap' } },
+        // widths in mm for portrait; time and coordinates stay on one line, Duty Place takes the rest
+        columnStyles: { 0: { cellWidth: 8 }, 1: { cellWidth: 52 }, 3: { cellWidth: 21 }, 4: { cellWidth: 32 }, 5: { cellWidth: 30 } },
       });
+      addPageNumbers(doc);
       doc.save(`qr_scans_${recentScansState.date}.pdf`);
     });
 
@@ -3325,14 +3356,14 @@ function attachHandlers(section) {
 
         // key, header text, width in mm ('auto' = takes the leftover width)
         const cols = [
-          { key: 'serial', header: '#', width: 10 },
-          { key: 'guard', header: 'Guard', width: 50 },
+          { key: 'serial', header: '#', width: 8 },
+          { key: 'guard', header: 'Guard', width: 44 },
           { key: 'dutyPlaces', header: 'Duty Places', width: 'auto' },
         ];
-        if (typeAll === null) cols.push({ key: 'dutyType', header: 'Duty Type', width: 26 });
-        if (dateAll === null) cols.push({ key: 'dateRange', header: 'Duty Date', width: 30 });
-        if (statusAll === null) cols.push({ key: 'status', header: 'Status', width: 26 });
-        cols.push({ key: 'addedOn', header: 'Added On', width: 40 });
+        if (typeAll === null) cols.push({ key: 'dutyType', header: 'Duty Type', width: 20 });
+        if (dateAll === null) cols.push({ key: 'dateRange', header: 'Duty Date', width: 22 });
+        if (statusAll === null) cols.push({ key: 'status', header: 'Status', width: 22 });
+        cols.push({ key: 'addedOn', header: 'Added On', width: 33 });
 
         const columnStyles = {};
         cols.forEach((c, i) => { columnStyles[i] = { cellWidth: c.width }; });

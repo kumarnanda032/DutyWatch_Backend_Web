@@ -51,7 +51,7 @@ async function exportRowsToPdf(columns, rows, { filename, title, header, columnS
     return;
   }
 
-  const doc = new jspdf.jsPDF({ orientation: 'landscape', format: 'a4' });
+  const doc = new jspdf.jsPDF({ orientation: 'portrait', format: 'a4' });
   let startY = 10;
   if (header) {
     // Aditya University report header ({ title, subtitle, meta }) - see drawAusReportHeader
@@ -73,7 +73,22 @@ async function exportRowsToPdf(columns, rows, { filename, title, header, columnS
     ...(didParseCell ? { didParseCell } : {}),
   });
 
+  addPageNumbers(doc);
   doc.save(filename);
+}
+
+/** Prints "Page X of Y" at the bottom right of every page. Call just before doc.save(). */
+function addPageNumbers(doc) {
+  const total = doc.internal.getNumberOfPages();
+  const x = doc.internal.pageSize.getWidth() - 14;
+  const y = doc.internal.pageSize.getHeight() - 7;
+  for (let page = 1; page <= total; page++) {
+    doc.setPage(page);
+    doc.setFont('helvetica', 'normal');
+    doc.setFontSize(8);
+    doc.setTextColor(75, 85, 99);
+    doc.text(`Page ${page} of ${total}`, x, y, { align: 'right' });
+  }
 }
 
 /**
@@ -98,9 +113,8 @@ async function drawAusReportHeader(doc, { title, subtitle = [], meta = [], logoU
   const left = 14;
   const right = pageW - 14;
 
-  // Logo (900x117 source). If it fails to load, fall back to coloured text.
-  const logoW = 78;
-  const logoH = logoW * 117 / 900;
+  // Logo: keep the image's own proportions (never stretch or squash it).
+  // 15mm tall, capped at 90mm wide. If it fails to load, fall back to text.
   try {
     const img = await new Promise((resolve, reject) => {
       const el = new Image();
@@ -108,7 +122,10 @@ async function drawAusReportHeader(doc, { title, subtitle = [], meta = [], logoU
       el.onerror = () => reject(new Error('logo not found'));
       el.src = logoUrl;
     });
-    doc.addImage(img, 'PNG', left, 9, logoW, logoH);
+    const ratio = img.naturalWidth / img.naturalHeight;
+    const logoW = Math.min(15 * ratio, 90);
+    const logoH = logoW / ratio;
+    doc.addImage(img, 'PNG', left, 7 + (15 - logoH) / 2, logoW, logoH);
   } catch (err) {
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(20);
@@ -140,8 +157,8 @@ async function drawAusReportHeader(doc, { title, subtitle = [], meta = [], logoU
   doc.setLineWidth(0.7);
   doc.line(left, 26, right, 26);
 
-  // Summary grid: 4 items per row
-  const perRow = 4;
+  // Summary grid: 2 items per row on a portrait page, 4 on a wide one
+  const perRow = pageW < 250 ? 2 : 4;
   const colW = (right - left) / perRow;
   let y = 33;
   meta.forEach(([label, value], i) => {
@@ -244,7 +261,7 @@ async function exportSecurityDataToPdf(users, { filename, title = 'Security Info
     formatDateTime(u.createdAt),
   ]);
 
-  const doc = new jspdf.jsPDF({ orientation: 'landscape' });
+  const doc = new jspdf.jsPDF({ orientation: 'portrait', format: 'a4' });
 
   const adminCount = users.filter((u) => u.role === 'admin').length;
   const guardCount = users.filter((u) => u.role === 'security').length;
@@ -269,7 +286,7 @@ async function exportSecurityDataToPdf(users, { filename, title = 'Security Info
     theme: 'grid',
     head: [['#', 'Photo', 'Name', 'Roll No', 'Role', 'Gender', 'Mobile', 'Designation', 'Status', 'Added On']],
     body,
-    styles: { fontSize: 8, lineWidth: 0.1, minCellHeight: ROW_HEIGHT, valign: 'middle' },
+    styles: { fontSize: 7.5, lineWidth: 0.1, minCellHeight: ROW_HEIGHT, valign: 'middle' },
     headStyles: { fillColor: [18, 33, 58] },
     columnStyles: { [PHOTO_COLUMN]: { cellWidth: ROW_HEIGHT } },
     didDrawCell: (data) => {
@@ -303,5 +320,6 @@ async function exportSecurityDataToPdf(users, { filename, title = 'Security Info
     },
   });
 
+  addPageNumbers(doc);
   doc.save(filename);
 }
