@@ -1,4 +1,3 @@
-
 :root {
   --navy-950: #0a1120;
   --navy-900: #0e1a2e;
@@ -2037,9 +2036,9 @@ body.home-night { --amber: #9da4ff; --amber-dark: #7f87f0; --amber-soft: rgba(15
    Login screen - centered card with navy header (scoped to .login-shell
    so the Forgot Password popup and the rest of the app are unaffected)
    ===================================================================== */
-.login-shell::before { opacity: 0.8; filter: blur(8px); transform: scale(1.06); }
+.login-shell::before { opacity: 1; filter: blur(2px); transform: scale(1.02); }
 .login-shell::after {
-  background: linear-gradient(180deg, rgba(232,163,61,0.28), rgba(10,17,32,0.85) 75%);
+  background: linear-gradient(180deg, rgba(232,163,61,0.10), rgba(10,17,32,0.55) 75%);
 }
 .login-shell .login-card {
   max-width: 460px; padding: 0; overflow: hidden;
