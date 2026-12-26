@@ -887,6 +887,9 @@ function attachHandlers(section) {
             scanned: sp.scanned,
             scans: scanList.map(sc => sc.at),
             scanList,
+            dutyType: g.dutyType,
+            dateRange: g.dateRange,
+            dutyStatus: g.status,
           });
         });
       });
@@ -1092,27 +1095,42 @@ function attachHandlers(section) {
         return;
       }
 
-      // #/Guard look merged across a guard's duty places. autoTable's rowSpan is
-      // not used: it pushes a long guard block to the next page and leaves the
-      // previous one blank. Rows flow page by page and the merge is drawn by hand.
-      const grouped = computeGroupedRecentScans(filtered);
+      // One table with a shaded band per security guard, followed by that
+      // guard's duty places (sorted by name, numbered from 1).
+      const byGuard = new Map();
+      computeGroupedRecentScans(filtered).forEach(r => {
+        if (!byGuard.has(r.guardEmpId)) byGuard.set(r.guardEmpId, []);
+        byGuard.get(r.guardEmpId).push(r);
+      });
+      const STATUS_LABEL = { today: 'Today', upcoming: 'Upcoming', completed: 'Completed' };
       const body = [];
-      const groupOfRow = []; // per table row: which guard, and whether it is that guard's first row
-      let placeNo = 0; // duty place number, restarts at 1 for each guard
-      for (let i = 0; i < grouped.length; i++) {
-        const r = grouped[i];
-        placeNo = r.isNewGroup ? 1 : placeNo + 1;
-        groupOfRow.push({ id: r.groupIndex, first: r.isNewGroup });
-        // every row carries the labels; the repeats are blanked while drawing
-        const row = [String(r.groupIndex), `${r.guardName} (${r.guardEmpId})`];
+      [...byGuard.values()].forEach((rows, g) => {
+        const first = rows[0];
+        // counts cover all of the guard's places, even when a filter hides some
+        const all = recentScansState.rows.filter(r => r.guardEmpId === first.guardEmpId);
+        const heading = [
+          `Guard ${g + 1}`,
+          `${first.guardName} (${first.guardEmpId})`,
+          String(first.dateRange || formatIsoDateDisplay(recentScansState.date)).replace('_', ' to '),
+          first.dutyType || homeDutyType,
+          STATUS_LABEL[first.dutyStatus],
+          `${all.filter(r => r.scanned).length} of ${all.length} scanned`,
+        ].filter(Boolean).join('   |   ');
+        body.push([{ content: heading, colSpan: 5, styles: { fontStyle: 'bold', fillColor: [232, 237, 245] } }]);
 
-        row.push(`${placeNo}. ${r.dutyPlace}`);
-        row.push(r.scanned ? 'Scanned' : 'Not scanned');
-        const pdfLines = pick => (r.scanned && r.scanList.length ? r.scanList.map(pick).join('\n') : '—');
-        row.push(pdfLines(sc => formatDateTime(sc.at)));
-        row.push(pdfLines(sc => (sc.latitude === null || sc.longitude === null ? '—' : `${formatCoord(sc.latitude)}, ${formatCoord(sc.longitude)}`)));
-        body.push(row);
-      }
+        [...rows]
+          .sort((a, b) => a.dutyPlace < b.dutyPlace ? -1 : a.dutyPlace > b.dutyPlace ? 1 : 0)
+          .forEach((r, i) => {
+            const pdfLines = pick => (r.scanned && r.scanList.length ? r.scanList.map(pick).join('\n') : '-');
+            body.push([
+              String(i + 1),
+              r.dutyPlace,
+              r.scanned ? 'Scanned' : 'Not scanned',
+              pdfLines(sc => formatDateTime(sc.at)),
+              pdfLines(sc => (sc.latitude === null || sc.longitude === null ? '-' : `${formatCoord(sc.latitude)}, ${formatCoord(sc.longitude)}`)),
+            ]);
+          });
+      });
 
       const doc = new jspdf.jsPDF({ orientation: 'portrait', format: 'a4' });
 
@@ -1133,48 +1151,42 @@ function attachHandlers(section) {
           ['Not Scanned', filtered.length - scannedCount],
         ],
       });
-      let labelledPage = 0;
-      let labelledGroup = 0;
-      const startsBlock = new Set(); // rows that begin a guard, or continue one on a new page
-      doc.autoTable({
-        startY,
+      const tableOptions = (rows, y) => ({
+        startY: y,
         theme: 'grid',
-        head: [['#', 'Guard', 'Duty Place', 'Status', 'Scanned At (Timeline)', 'Geo-Coordinates']],
-        body,
+        head: [['#', 'Duty Place', 'Status', 'Scanned At (Timeline)', 'Geo-Coordinates']],
+        body: rows,
         rowPageBreak: 'avoid', // never cut one row in half
         margin: { top: 14, bottom: 14 },
-        styles: { fontSize: 8, lineWidth: 0.1, lineColor: [38, 56, 90] },
-        tableLineWidth: 0.1, // closes the table at the bottom of every page
-        tableLineColor: [38, 56, 90],
-        didParseCell: (data) => {
-          if (data.section === 'body' && data.column.index < 2) data.cell.styles.lineWidth = 0;
-        },
-        willDrawCell: (data) => {
-          if (data.section !== 'body' || data.column.index !== 0) return;
-          const g = groupOfRow[data.row.index];
-          if (g.first || data.pageNumber !== labelledPage || g.id !== labelledGroup) {
-            startsBlock.add(data.row.index); // # and guard name show here
-          } else {
-            data.row.cells[0].text = [];
-            data.row.cells[1].text = [];
-          }
-          labelledPage = data.pageNumber;
-          labelledGroup = g.id;
-        },
-        didDrawCell: (data) => {
-          if (data.section !== 'body' || data.column.index > 1) return;
-          const { x, y, width, height } = data.cell;
-          doc.setDrawColor(38, 56, 90);
-          doc.setLineWidth(0.1);
-          doc.line(x, y, x, y + height);
-          doc.line(x + width, y, x + width, y + height);
-          if (startsBlock.has(data.row.index)) doc.line(x, y, x + width, y);
-        },
-        headStyles: { fillColor: [18, 33, 58] },
-        // keep the time and coordinates on one line each (no wrapping mid-value)
-        // widths in mm for portrait; time and coordinates stay on one line, Duty Place takes the rest
-        columnStyles: { 0: { cellWidth: 8 }, 1: { cellWidth: 52 }, 3: { cellWidth: 21 }, 4: { cellWidth: 32 }, 5: { cellWidth: 30 } },
+        styles: { fontSize: 8, lineWidth: 0.2, lineColor: [170, 178, 195] },
+        headStyles: { fillColor: [18, 33, 58], textColor: [255, 255, 255] },
+        // widths in mm (182 mm in total on portrait A4)
+        columnStyles: { 0: { cellWidth: 10 }, 1: { cellWidth: 86 }, 2: { cellWidth: 22 }, 3: { cellWidth: 33 }, 4: { cellWidth: 31 } },
       });
+
+      // A guard's band must not be left alone at the bottom of a page. Lay the
+      // table out on a scratch document first; if a band would be stranded,
+      // end the page just before it and carry on from the next page.
+      let rest = body;
+      let tableY = startY;
+      for (;;) {
+        const pageOfRow = [];
+        const scratch = new jspdf.jsPDF({ orientation: 'portrait', format: 'a4' });
+        scratch.autoTable({
+          ...tableOptions(rest, tableY),
+          didDrawCell: (data) => {
+            if (data.section === 'body') pageOfRow[data.row.index] = data.pageNumber;
+          },
+        });
+        const cut = rest.findIndex((row, i) =>
+          i > 0 && row.length === 1 && i + 1 < rest.length && pageOfRow[i] !== pageOfRow[i + 1]);
+        if (cut === -1) break;
+        doc.autoTable(tableOptions(rest.slice(0, cut), tableY));
+        doc.addPage();
+        rest = rest.slice(cut);
+        tableY = 14;
+      }
+      doc.autoTable(tableOptions(rest, tableY));
       addPageNumbers(doc);
       doc.save(`qr_scans_${recentScansState.date}.pdf`);
     });
